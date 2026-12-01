@@ -1,4 +1,5 @@
 import type {
+  EvidenceClassification,
   EvidenceStrengthLevel,
   HypothesisVerificationStatus,
   RecommendationReviewStatus,
@@ -21,7 +22,7 @@ export function ProvenanceTag({
       cls: 'border-slate-700 bg-slate-900/90 text-slate-200',
     },
     deterministic: {
-      label: 'Deterministic Pattern Result',
+      label: 'Deterministic Pattern Finding',
       cls: 'border-cyan-500/35 bg-cyan-950/35 text-cyan-200',
     },
     'gemini-hypothesis': {
@@ -33,7 +34,7 @@ export function ProvenanceTag({
       cls: 'border-purple-500/35 bg-purple-950/35 text-purple-200',
     },
     'human-verified': {
-      label: 'Human-Verified Finding',
+      label: 'Analyst-Verified Conclusion',
       cls: 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200',
     },
   };
@@ -41,9 +42,32 @@ export function ProvenanceTag({
   const { label, cls } = styles[kind];
   return (
     <span
-      className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide ${cls}`}
+      className={`inline-flex items-center whitespace-nowrap shrink-0 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide ${cls}`}
     >
       {label}
+    </span>
+  );
+}
+
+export function EvidenceClassificationTag({
+  classification,
+}: {
+  classification: EvidenceClassification;
+}) {
+  const cls =
+    classification === 'Supporting Evidence'
+      ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200'
+      : classification === 'Contradictory Evidence'
+        ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+        : classification === 'Insufficient Evidence'
+          ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+          : 'border-slate-700 bg-slate-900/90 text-slate-300';
+
+  return (
+    <span
+      className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${cls}`}
+    >
+      {classification}
     </span>
   );
 }

@@ -664,6 +664,44 @@ export interface ClusterEvidenceInput {
   complaints: ClusterEvidenceComplaintInput[];
 }
 
+export type EvidenceClassification =
+  | 'Supporting Evidence'
+  | 'Contradictory Evidence'
+  | 'Neutral Evidence'
+  | 'Insufficient Evidence';
+
+export interface HypothesisRecordEvidence {
+  complaintId: string;
+  rowIndex: number;
+  classification: EvidenceClassification;
+  rationale: string;
+  complaintDate: string;
+  location: string;
+  district: string;
+  department: string;
+  category: string;
+  complaintText: string;
+  status: string;
+  resolutionDate: string;
+  isReopened: boolean;
+  repeatCount: number;
+  detectedLanguage: DetectedLanguage;
+  similarityToClusterPct: number;
+  matchTypeLabel: ClusterAssociatedComplaint['matchTypeLabel'];
+}
+
+export interface EvidenceCoverageMetrics {
+  totalClusterRecords: number;
+  recordsAnalyzed: number;
+  supportingRecords: number;
+  contradictoryRecords: number;
+  neutralRecords: number;
+  insufficientEvidenceRecords: number;
+  unexaminedClusterRecords: number;
+  supportingPctOfAnalyzed: number;
+  coveragePctOfCluster: number;
+}
+
 export interface RootCauseHypothesis {
   hypothesisId: string;
   clusterId: string;
@@ -674,6 +712,10 @@ export interface RootCauseHypothesis {
   supportingComplaintIds: string[];
   supportingEvidence: string[];
   contradictoryOrMissingEvidence: string[];
+  uncertaintyAndLimitations: string[];
+  unverifiedReferencesFiltered: string[];
+  recordEvidence: HypothesisRecordEvidence[];
+  evidenceCoverage: EvidenceCoverageMetrics;
   relevantDepartment: string;
   affectedLocation: string;
   affectedDistrict: string;

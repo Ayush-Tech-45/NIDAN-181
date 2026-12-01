@@ -89,7 +89,7 @@ export const nidanApi = {
     options?: { forceRefresh?: boolean }
   ) => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 45000);
+    const timer = window.setTimeout(() => controller.abort(), 75000);
     try {
       return await requestJson<{ analysis: ClusterRootCauseAnalysisResult }>(
         '/api/root-cause/analyze',

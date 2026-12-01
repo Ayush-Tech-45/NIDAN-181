@@ -35,6 +35,7 @@ import {
   computeClusterEvidenceHash,
   computeRootCauseKpis,
   createEmptyReviewStore,
+  rehydrateAnalysisWithEvidence,
   SYNTHETIC_ROOT_CAUSE_BANNER_TEXT,
 } from '../utils/rootCauseHelpers';
 
@@ -309,20 +310,25 @@ export function RootCauseIntelligencePage({
     });
   };
 
-  const inspectedAnalysis = inspectedTarget
+  const rawInspectedAnalysis = inspectedTarget
     ? currentDatasetAnalysesMap[inspectedTarget.clusterId] ?? null
     : null;
 
   const inspectedEvidence = useMemo(() => {
-    if (!activeDataset || !inspectedAnalysis) return null;
-    const matchedCluster = clusters.find((c) => c.clusterId === inspectedAnalysis.clusterId);
+    if (!activeDataset || !rawInspectedAnalysis) return null;
+    const matchedCluster = clusters.find((c) => c.clusterId === rawInspectedAnalysis.clusterId);
     if (!matchedCluster) return null;
     return buildClusterEvidenceInput(
       matchedCluster,
       activeDataset,
       phase3Verifications[matchedCluster.clusterId] ?? 'pending'
     );
-  }, [activeDataset, inspectedAnalysis, clusters, phase3Verifications]);
+  }, [activeDataset, rawInspectedAnalysis, clusters, phase3Verifications]);
+
+  const inspectedAnalysis = useMemo(() => {
+    if (!rawInspectedAnalysis) return null;
+    return rehydrateAnalysisWithEvidence(rawInspectedAnalysis, inspectedEvidence);
+  }, [rawInspectedAnalysis, inspectedEvidence]);
 
   if (loadingDemo) {
     return <LoadingSkeleton variant="cards" rows={4} />;

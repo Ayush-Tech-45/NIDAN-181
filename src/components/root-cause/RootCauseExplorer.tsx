@@ -246,9 +246,19 @@ export function RootCauseExplorer({
                         {hypothesis.affectedDistrict} · {hypothesis.affectedLocation}
                       </span>
                       <span className="font-mono tabular-nums text-cyan-300">
-                        {hypothesis.supportingComplaintIds.length} supporting ID(s)
+                        {hypothesis.evidenceCoverage
+                          ? `${hypothesis.evidenceCoverage.supportingRecords}/${hypothesis.evidenceCoverage.recordsAnalyzed} supporting`
+                          : `${hypothesis.supportingComplaintIds.length} supporting ID(s)`}
                       </span>
                     </div>
+                    {hypothesis.evidenceCoverage && (
+                      <p className="font-mono text-[10px] text-slate-400 tabular-nums">
+                        Coverage: {hypothesis.evidenceCoverage.supportingRecords} support ·{' '}
+                        {hypothesis.evidenceCoverage.contradictoryRecords} contra ·{' '}
+                        {hypothesis.evidenceCoverage.neutralRecords} neutral ·{' '}
+                        {hypothesis.evidenceCoverage.insufficientEvidenceRecords} insufficient
+                      </p>
+                    )}
                     {hypothesis.supportingComplaintIds.length > 0 && (
                       <p className="font-mono text-[11px] text-slate-300 truncate">
                         Cited IDs: {hypothesis.supportingComplaintIds.slice(0, 5).join(', ')}

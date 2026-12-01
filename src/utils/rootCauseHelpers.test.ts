@@ -129,6 +129,7 @@ test('computeRootCauseKpis, filterRootCauseItems, and analyst review workflows u
   const cluster = patterns.clusters[0];
   const evidence = buildClusterEvidenceInput(cluster, dataset, 'recurring_issue');
   const validId = evidence.complaints[0].complaint_id;
+  const validId2 = evidence.complaints[1]?.complaint_id ?? validId;
 
   const analysis = sanitizeRootCauseAnalysisResponse(
     {
@@ -137,7 +138,7 @@ test('computeRootCauseKpis, filterRootCauseItems, and analyst review workflows u
         {
           title: 'Primary systemic bottleneck hypothesis',
           explanation: 'Supported by repeated complaints and reopened flags.',
-          supportingComplaintIds: [validId],
+          supportingComplaintIds: [validId, validId2],
           evidenceStrength: 'Strong Evidence',
           affectedDistrict: evidence.affectedDistricts[0]?.name ?? 'Bhopal',
           relevantDepartment: evidence.department,
@@ -216,3 +217,202 @@ test('computeRootCauseKpis, filterRootCauseItems, and analyst review workflows u
   assert.equal(strongOnly[0].reviewState.status, 'accepted');
   assert.equal(strongOnly[0].alternativeHypotheses.length, 1);
 });
+
+test('Phase 4.2 classifies all cluster records without duplicate counting and preserves source metadata', () => {
+  const cluster = patterns.clusters[0];
+  const evidence = buildClusterEvidenceInput(cluster, dataset, 'recurring_issue');
+  const id0 = evidence.complaints[0].complaint_id;
+  const id1 = evidence.complaints[1]?.complaint_id ?? id0;
+  const id2 = evidence.complaints[2]?.complaint_id ?? id0;
+
+  const result = sanitizeRootCauseAnalysisResponse(
+    {
+      insufficientEvidence: false,
+      hypotheses: [
+        {
+          title: 'Evening feeder overload causes recurring transformer trips',
+          isAlternative: false,
+          explanation: 'Peak agricultural load trips feeder switches between 19:00 and 22:00.',
+          supportingComplaintIds: [id0, id1, 'FAKE-NONEXISTENT-1'],
+          // Intentionally submit a duplicate entry for id1 and a fabricated ID to test deduplication & filtering
+          evidenceMappings: [
+            {
+              complaintId: id0,
+              classification: 'Supporting Evidence',
+              rationale: 'Explicitly reports evening feeder tripping and pump outage.',
+            },
+            {
+              complaintId: id1,
+              classification: 'Supporting Evidence',
+              rationale: 'Matches peak hour tripping pattern.',
+            },
+            {
+              complaintId: id1,
+              classification: 'Neutral Evidence',
+              rationale: 'Duplicate entry that must not double-count id1.',
+            },
+            {
+              complaintId: id2,
+              classification: 'Contradictory Evidence',
+              rationale: 'Tests contradictory evidence tracking for hypothesis balance.',
+            },
+            {
+              complaintId: 'FAKE-NONEXISTENT-2',
+              classification: 'Supporting Evidence',
+              rationale: 'Hallucinated ID that must be filtered out.',
+            },
+          ],
+          relevantDepartment: evidence.department,
+          affectedDistrict: evidence.affectedDistricts[0]?.name ?? 'Bhopal',
+          affectedLocation: evidence.affectedLocations[0]?.name ?? 'Ward 1',
+          evidenceStrength: 'Strong Evidence',
+          confidenceIndicator: 'High Confidence',
+          confidenceRationale: 'Supported by multiple dated records with reopened flags.',
+          uncertaintyAndLimitations: ['Substation feeder telemetry is not included in CSV.'],
+        },
+      ],
+      recommendations: [],
+    },
+    evidence,
+    'gemini-4-hydrogen',
+    '2026-12-01T02:10:00.000Z'
+  );
+
+  const hyp = result.hypotheses[0];
+  const cov = hyp.evidenceCoverage;
+  const evidenceIds = new Set(evidence.complaints.map((c) => c.complaint_id));
+
+  // Every cited complaint ID must exist in the selected cluster
+  for (const cited of hyp.supportingComplaintIds) {
+    assert.ok(evidenceIds.has(cited), `Cited ID ${cited} must exist in cluster`);
+  }
+  assert.ok(!hyp.supportingComplaintIds.includes('FAKE-NONEXISTENT-1'));
+  assert.ok(!hyp.supportingComplaintIds.includes('FAKE-NONEXISTENT-2'));
+  assert.deepEqual(
+    [...hyp.unverifiedReferencesFiltered].sort(),
+    ['FAKE-NONEXISTENT-1', 'FAKE-NONEXISTENT-2']
+  );
+
+  // Zero duplicate counting across classifications and exact sum match
+  assert.equal(cov.totalClusterRecords, evidence.complaintCount);
+  assert.equal(cov.recordsAnalyzed, evidence.complaints.length);
+  assert.equal(
+    cov.supportingRecords +
+      cov.contradictoryRecords +
+      cov.neutralRecords +
+      cov.insufficientEvidenceRecords,
+    cov.recordsAnalyzed
+  );
+  assert.equal(hyp.recordEvidence.length, cov.recordsAnalyzed);
+  assert.equal(cov.supportingRecords, 2);
+  assert.equal(cov.contradictoryRecords, 1);
+
+  // Verify original metadata fields preserved on mapped evidence cards
+  const mappedFirst = hyp.recordEvidence.find((r) => r.complaintId === id0);
+  assert.ok(mappedFirst);
+  assert.equal(mappedFirst.department, evidence.complaints[0].department);
+  assert.equal(mappedFirst.category, evidence.complaints[0].category);
+  assert.equal(mappedFirst.complaintDate, evidence.complaints[0].submission_date);
+  assert.equal(mappedFirst.location, evidence.complaints[0].location);
+  assert.equal(mappedFirst.complaintText, evidence.complaints[0].complaint_text);
+});
+
+test('Phase 4.2 calibrates overconfident hypotheses downward and enforces sparse/insufficient safeguards', () => {
+  const cluster = patterns.clusters[0];
+  const baseEvidence = buildClusterEvidenceInput(cluster, dataset, 'pending');
+  // Create a copy with a sparse record (<16 chars text) to test Insufficient Evidence safeguard
+  const modifiedEvidence = {
+    ...baseEvidence,
+    complaints: baseEvidence.complaints.map((c, idx) =>
+      idx === 0
+        ? { ...c, complaint_text: 'Issue', submission_date: '', location: 'Unspecified' }
+        : c
+    ),
+  };
+
+  // Even if Gemini claims High Confidence / Strong Evidence citing only the sparse record, downgrade must occur
+  const result = sanitizeRootCauseAnalysisResponse(
+    {
+      insufficientEvidence: false,
+      hypotheses: [
+        {
+          title: 'Speculative mechanical failure',
+          isAlternative: false,
+          explanation: 'Claimed based on a single brief complaint.',
+          supportingComplaintIds: [modifiedEvidence.complaints[0].complaint_id],
+          evidenceStrength: 'Strong Evidence',
+          confidenceIndicator: 'High Confidence',
+        },
+      ],
+      recommendations: [],
+    },
+    modifiedEvidence,
+    'gemini-4-hydrogen',
+    '2026-12-01T02:10:00.000Z'
+  );
+
+  const hyp = result.hypotheses[0];
+  assert.equal(hyp.evidenceCoverage.supportingRecords, 0);
+  assert.ok(hyp.evidenceCoverage.insufficientEvidenceRecords >= 1);
+  assert.notEqual(hyp.evidenceStrength, 'Strong Evidence');
+  assert.notEqual(hyp.confidenceIndicator, 'High Confidence');
+  assert.ok(hyp.uncertaintyAndLimitations.length > 0);
+});
+
+test('Phase 4.2 classifies flat Gemini evidence schema arrays (supporting, contradictory, insufficient, notes) cleanly without double counting', () => {
+  const cluster = patterns.clusters[0];
+  const evidence = buildClusterEvidenceInput(cluster, dataset, 'recurring_issue');
+  const id0 = evidence.complaints[0].complaint_id;
+  const id1 = evidence.complaints[1]?.complaint_id ?? id0;
+  const id2 = evidence.complaints[2]?.complaint_id ?? id0;
+
+  const result = sanitizeRootCauseAnalysisResponse(
+    {
+      insufficientEvidence: false,
+      hypotheses: [
+        {
+          title: 'Repeated peak-hour feeder tripping in cluster zone',
+          isAlternative: false,
+          explanation: 'Peak demand triggers recurrent transformer shutdowns across dates.',
+          supportingComplaintIds: [id0, id1, 'HALLUCINATED-FLAT-1'],
+          contradictoryComplaintIds: [id1, 'HALLUCINATED-FLAT-2'],
+          insufficientComplaintIds: [id2],
+          evidenceNotes: [
+            `${id0}: Directly describes recurring evening power cuts.`,
+            `${id1}: Conflicting meter reading timestamp needs verification.`,
+            `${id2}: Missing transformer node reference in text.`,
+            `HALLUCINATED-FLAT-1: Must be ignored.`,
+          ],
+          relevantDepartment: evidence.department,
+          affectedDistrict: evidence.affectedDistricts[0]?.name ?? 'Bhopal',
+          affectedLocation: evidence.affectedLocations[0]?.name ?? 'Ward 1',
+          evidenceStrength: 'Moderate Evidence',
+          confidenceIndicator: 'Moderate Confidence',
+          confidenceRationale: 'Mix of supporting and contradictory records across dates.',
+          uncertaintyAndLimitations: ['Requires substation log verification.'],
+        },
+      ],
+      recommendations: [],
+    },
+    evidence,
+    'gemini-4-hydrogen',
+    '2026-12-01T02:15:00.000Z'
+  );
+
+  const hyp = result.hypotheses[0];
+  const cov = hyp.evidenceCoverage;
+
+  assert.equal(cov.supportingRecords + cov.contradictoryRecords + cov.neutralRecords + cov.insufficientEvidenceRecords, cov.recordsAnalyzed);
+  // id1 appeared in both supporting and contradictory -> Contradictory wins once, zero double counting
+  const rec0 = hyp.recordEvidence.find((r) => r.complaintId === id0);
+  const rec1 = hyp.recordEvidence.find((r) => r.complaintId === id1);
+  const rec2 = hyp.recordEvidence.find((r) => r.complaintId === id2);
+  assert.equal(rec0?.classification, 'Supporting Evidence');
+  assert.equal(rec0?.rationale, 'Directly describes recurring evening power cuts.');
+  assert.equal(rec1?.classification, 'Contradictory Evidence');
+  assert.equal(rec1?.rationale, 'Conflicting meter reading timestamp needs verification.');
+  assert.equal(rec2?.classification, 'Insufficient Evidence');
+  assert.equal(rec2?.rationale, 'Missing transformer node reference in text.');
+  assert.deepEqual([...hyp.unverifiedReferencesFiltered].sort(), ['HALLUCINATED-FLAT-1', 'HALLUCINATED-FLAT-2']);
+});
+

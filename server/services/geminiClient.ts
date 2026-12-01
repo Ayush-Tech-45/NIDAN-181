@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 
 export const ROOT_CAUSE_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
 /**
  * Server-side Gemini client for Phase 4 Root Cause Intelligence Engine.

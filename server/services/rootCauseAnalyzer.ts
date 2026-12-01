@@ -12,7 +12,11 @@ import {
   type RawGeminiRootCauseOutput,
   sanitizeRootCauseAnalysisResponse,
 } from '../../src/utils/rootCauseHelpers';
-import { createServerGeminiClient, ROOT_CAUSE_GEMINI_MODEL } from './geminiClient';
+import {
+  createServerGeminiClient,
+  FALLBACK_GEMINI_MODEL,
+  ROOT_CAUSE_GEMINI_MODEL,
+} from './geminiClient';
 
 export class RootCauseApiError extends Error {
   status: number;
@@ -278,7 +282,7 @@ const ROOT_CAUSE_RESPONSE_SCHEMA = {
     hypotheses: {
       type: Type.ARRAY,
       description:
-        '1 to 3 plausible root-cause hypotheses strictly grounded in the cluster evidence. Include competing alternative hypotheses when evidence is ambiguous.',
+        '1 to 2 concise, plausible root-cause hypotheses strictly grounded in the cluster evidence (add a 2nd alternative hypothesis when evidence is genuinely ambiguous).',
       items: {
         type: Type.OBJECT,
         properties: {
@@ -297,7 +301,22 @@ const ROOT_CAUSE_RESPONSE_SCHEMA = {
           supportingComplaintIds: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: 'Exact complaint_id values from the provided cluster records that support this hypothesis.',
+            description: 'Exact complaint_id values from observedComplaints that directly support this hypothesis.',
+          },
+          contradictoryComplaintIds: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Exact complaint_id values from observedComplaints that conflict with, weaken, or show a different issue than this hypothesis.',
+          },
+          insufficientComplaintIds: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Exact complaint_id values from observedComplaints lacking enough detail to evaluate this hypothesis.',
+          },
+          evidenceNotes: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Up to 6 concise traceability notes formatted strictly as "COMPLAINT_ID: brief reason why this record supports, contradicts, or is insufficient for the hypothesis."',
           },
           supportingEvidence: {
             type: Type.ARRAY,
@@ -308,6 +327,12 @@ const ROOT_CAUSE_RESPONSE_SCHEMA = {
             type: Type.ARRAY,
             items: { type: Type.STRING },
             description: 'Missing operational data, contradictory records, or caveats preventing full confirmation.',
+          },
+          uncertaintyAndLimitations: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              'Explicit limitations, ambiguity, sample gaps, and uncertainty notes explaining why qualitative confidence cannot be treated as statistical certainty.',
           },
           relevantDepartment: {
             type: Type.STRING,
@@ -331,7 +356,7 @@ const ROOT_CAUSE_RESPONSE_SCHEMA = {
           },
           confidenceRationale: {
             type: Type.STRING,
-            description: 'Short rationale explaining why this confidence and evidence strength rating was assigned.',
+            description: 'Qualitative reasoning behind the confidence level referencing supporting vs contradictory evidence and data gaps (never claim statistical probability).',
           },
           additionalVerificationRequirements: {
             type: Type.ARRAY,
@@ -348,13 +373,18 @@ const ROOT_CAUSE_RESPONSE_SCHEMA = {
           'isAlternative',
           'explanation',
           'supportingComplaintIds',
+          'contradictoryComplaintIds',
+          'insufficientComplaintIds',
+          'evidenceNotes',
           'supportingEvidence',
           'contradictoryOrMissingEvidence',
+          'uncertaintyAndLimitations',
           'relevantDepartment',
           'affectedDistrict',
           'affectedLocation',
           'evidenceStrength',
           'confidenceIndicator',
+          'confidenceRationale',
           'additionalVerificationRequirements',
         ],
       },
@@ -408,14 +438,15 @@ const ROOT_CAUSE_RESPONSE_SCHEMA = {
 
 const SYSTEM_INSTRUCTION = `You are the NIDAN 181 AI Root Cause Intelligence analyst assisting Indian public service grievance analysts.
 
-STRICT EVIDENCE RULES:
+STRICT EVIDENCE & TRACEABILITY RULES:
 1. Analyze ONLY the supplied grievance cluster records and deterministic pattern detection evidence.
-2. NEVER fabricate missing details, work orders, contractor names, officer negligence, citizen identities, or unverified infrastructure failures not supported by the complaint texts or metadata.
+2. NEVER fabricate missing details, complaint IDs, work orders, contractor names, officer negligence, citizen identities, or unverified infrastructure failures not supported by the complaint texts or metadata.
 3. Clearly separate observed dataset facts from AI-generated interpretations. Frame every root cause as a plausible hypothesis requiring human verification—never as a confirmed fact.
-4. Only cite exact complaint_id values present in the provided cluster records inside supportingComplaintIds.
-5. When evidence allows multiple explanations, provide 2-3 competing hypotheses (mark the leading one isAlternative: false, competing ones isAlternative: true).
-6. If the evidence is genuinely too vague or sparse to support a plausible cause, set insufficientEvidence: true and explicitly state "${INSUFFICIENT_EVIDENCE_MESSAGE}".
-7. Frame preventive recommendations prospectively; NEVER claim a recommendation has already reduced complaints. Keep responses concise, structured, and grounded in Hindi/English grievance context.`;
+4. For EACH hypothesis, classify relevant complaint_id values from observedComplaints into supportingComplaintIds, contradictoryComplaintIds, and insufficientComplaintIds (any unmapped records become Neutral Evidence automatically) — and include up to 10 concise "COMPLAINT_ID: 1-sentence reason" entries in evidenceNotes. Never cite fabricated IDs or put the same ID in multiple arrays.
+5. Do NOT present qualitative confidence as a calibrated statistical probability. Always state limitations, uncertainty, and missing operational records in uncertaintyAndLimitations and confidenceRationale.
+6. When evidence allows multiple explanations, provide 2 competing hypotheses (mark the leading one isAlternative: false, competing one isAlternative: true).
+7. If the evidence is genuinely too vague or sparse to support a plausible cause, set insufficientEvidence: true and explicitly state "${INSUFFICIENT_EVIDENCE_MESSAGE}".
+8. Frame preventive recommendations prospectively; NEVER claim a recommendation has already reduced complaints. Keep responses concise, structured, and grounded in Hindi/English grievance context.`;
 
 function buildClusterPrompt(input: ClusterEvidenceInput): string {
   return JSON.stringify(
@@ -428,6 +459,7 @@ function buildClusterPrompt(input: ClusterEvidenceInput): string {
         issueBasis: input.issueBasis,
         phase3AnalystDecision: input.phase3VerificationDecision,
         complaintCount: input.complaintCount,
+        recordsIncludedInPrompt: input.complaints.length,
         reopenedCount: input.reopenedCount,
         reopenRatePct: input.reopenRatePct,
         totalRepeatSignals: input.totalRepeatSignals,
@@ -448,6 +480,8 @@ function buildClusterPrompt(input: ClusterEvidenceInput): string {
       observedComplaints: input.complaints.map((c) => ({
         complaint_id: c.complaint_id,
         complaint_text: c.complaint_text,
+        category: c.category,
+        department: c.department,
         language: c.detectedLanguage,
         district: c.district,
         location: c.location,
@@ -458,9 +492,7 @@ function buildClusterPrompt(input: ClusterEvidenceInput): string {
         repeat_count: c.repeat_count,
         similarityPct: c.similarityToClusterPct,
       })),
-    },
-    null,
-    2
+    }
   );
 }
 
@@ -515,7 +547,7 @@ function classifyGeminiError(err: unknown): RootCauseApiError {
 
   if (statusProp && statusProp >= 500) {
     return new RootCauseApiError(
-      'Gemini API experienced a temporary upstream server error. Please retry.',
+      `Gemini API experienced a temporary upstream server error (${statusProp}: ${message.slice(0, 100)}). Please retry.`,
       503,
       'UPSTREAM_UNAVAILABLE',
       true
@@ -540,7 +572,7 @@ export async function analyzeClusterRootCause(
 ): Promise<ClusterRootCauseAnalysisResult> {
   const input = validateClusterEvidencePayload(rawPayload);
   const evidenceHash = computeClusterEvidenceHash(input);
-  const cacheKey = `${input.datasetId}::${input.clusterId}::${evidenceHash}`;
+  const cacheKey = `v42::${input.datasetId}::${input.clusterId}::${evidenceHash}`;
 
   if (!options?.forceRefresh) {
     const cachedResult = analysisCache.get(cacheKey);
@@ -565,18 +597,22 @@ export async function analyzeClusterRootCause(
   const promptText = buildClusterPrompt(input);
   let lastError: RootCauseApiError | null = null;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const activeModel = attempt === 0 ? ROOT_CAUSE_GEMINI_MODEL : FALLBACK_GEMINI_MODEL;
+    const thinkingLevel =
+      activeModel === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+    const attemptTimeoutMs = attempt === 0 ? 28000 : 20000;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
       const response = await ai.models.generateContent({
-        model: ROOT_CAUSE_GEMINI_MODEL,
+        model: activeModel,
         contents: `Analyze this recurring grievance cluster and return structured root-cause hypotheses and preventive recommendations:\n\n${promptText}`,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
           responseMimeType: 'application/json',
           responseSchema: ROOT_CAUSE_RESPONSE_SCHEMA,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel },
           abortSignal: controller.signal,
         },
       });
@@ -607,7 +643,7 @@ export async function analyzeClusterRootCause(
       const sanitized = sanitizeRootCauseAnalysisResponse(
         parsed,
         input,
-        ROOT_CAUSE_GEMINI_MODEL,
+        activeModel,
         new Date().toISOString(),
         false
       );
@@ -620,7 +656,7 @@ export async function analyzeClusterRootCause(
         (err instanceof Error && err.name === 'AbortError');
       const classified = isAbort
         ? new RootCauseApiError(
-            'Gemini root-cause synthesis timed out after 25 seconds. Please retry.',
+            `Gemini root-cause synthesis timed out after ${Math.round(attemptTimeoutMs / 1000)} seconds. Please retry.`,
             504,
             'GEMINI_TIMEOUT',
             true
@@ -628,15 +664,17 @@ export async function analyzeClusterRootCause(
         : classifyGeminiError(err);
       console.error('[rootCauseAnalyzer] Gemini attempt failed:', {
         attempt: attempt + 1,
+        model: activeModel,
         status: classified.status,
         code: classified.code,
         message: classified.message,
+        rawMessage: err instanceof Error ? err.message.slice(0, 220) : String(err).slice(0, 220),
       });
       lastError = classified;
-      if (!classified.retryable || attempt === 1) {
+      if (!classified.retryable || attempt === 2) {
         throw classified;
       }
-      await delay(400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150));
+      await delay(500 * Math.pow(2, attempt) + Math.floor(Math.random() * 150));
     }
   }
 

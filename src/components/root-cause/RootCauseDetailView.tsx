@@ -24,9 +24,11 @@ import type {
   RootCauseHypothesis,
 } from '../../types/nidan';
 import {
+  classifyHypothesisRecordEvidence,
   formatPhase3DecisionLabel,
   INSUFFICIENT_EVIDENCE_MESSAGE,
 } from '../../utils/rootCauseHelpers';
+import { InteractiveEvidenceInspector } from './InteractiveEvidenceInspector';
 import {
   EvidenceStrengthTag,
   HypothesisStatusTag,
@@ -92,10 +94,41 @@ export function RootCauseDetailView({
     setNoteDraft(reviewState.analystNotes);
   }, [hypothesis.hypothesisId, reviewState.analystNotes]);
 
-  const citedIdSet = new Set(hypothesis.supportingComplaintIds);
-  const clusterComplaints = evidence?.complaints ?? [];
-  const citedComplaints = clusterComplaints.filter((c) => citedIdSet.has(c.complaint_id));
-  const otherComplaints = clusterComplaints.filter((c) => !citedIdSet.has(c.complaint_id));
+  const fallbackClassified =
+    evidence && (!Array.isArray(hypothesis.recordEvidence) || hypothesis.recordEvidence.length === 0)
+      ? classifyHypothesisRecordEvidence({
+          rawMappings: [],
+          rawSupportingIds: hypothesis.supportingComplaintIds ?? [],
+          input: evidence,
+          isInsufficientHypothesis: hypothesis.evidenceStrength === 'Insufficient Evidence',
+        })
+      : null;
+
+  const recordEvidence = fallbackClassified
+    ? fallbackClassified.recordEvidence
+    : (hypothesis.recordEvidence ?? []);
+
+  const evidenceCoverage = fallbackClassified
+    ? fallbackClassified.evidenceCoverage
+    : (hypothesis.evidenceCoverage ?? {
+        totalClusterRecords: evidence?.complaintCount ?? recordEvidence.length,
+        recordsAnalyzed: recordEvidence.length,
+        supportingRecords: hypothesis.supportingComplaintIds.length,
+        contradictoryRecords: 0,
+        neutralRecords: Math.max(0, recordEvidence.length - hypothesis.supportingComplaintIds.length),
+        insufficientEvidenceRecords: 0,
+        unexaminedClusterRecords: 0,
+        supportingPctOfAnalyzed: 0,
+        coveragePctOfCluster: 100,
+      });
+
+  const uncertaintyAndLimitations =
+    Array.isArray(hypothesis.uncertaintyAndLimitations) &&
+    hypothesis.uncertaintyAndLimitations.length > 0
+      ? hypothesis.uncertaintyAndLimitations
+      : [
+          'Confidence is a qualitative evidence indicator derived from complaint records—not a statistically validated probability.',
+        ];
 
   const linkedRecs = analysis.recommendations.filter(
     (r) => r.relatedHypothesisId === hypothesis.hypothesisId
@@ -202,9 +235,10 @@ export function RootCauseDetailView({
             </div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#080E1E] p-3">
-            <span className="text-slate-400">Supporting Records Cited</span>
+            <span className="text-slate-400">Supporting Records Mapped</span>
             <p className="mt-1 font-mono font-semibold text-violet-300 tabular-nums">
-              {hypothesis.supportingComplaintIds.length} of {clusterComplaints.length || 'cluster'} records
+              {evidenceCoverage.supportingRecords} of {evidenceCoverage.recordsAnalyzed} analyzed (
+              {evidenceCoverage.totalClusterRecords} in cluster)
             </p>
           </div>
         </div>
@@ -214,18 +248,47 @@ export function RootCauseDetailView({
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         <section
           aria-label="Section E: Root Cause Explanation"
-          className="xl:col-span-8 glass-surface rounded-xl border border-slate-800/80 p-5 space-y-4"
+          className="xl:col-span-7 glass-surface rounded-xl border border-slate-800/80 p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-mono text-[11px] uppercase tracking-wider text-cyan-300">
-              Section E · Root Cause Explanation (Fact vs AI Separation)
+              Section E · Fact vs AI Separation &amp; Causal Explanation
             </p>
             <ProvenanceTag kind="gemini-hypothesis" />
           </div>
 
+          {/* 4-Tier Fact vs AI Boundary Strip */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+            <div className="rounded-lg border border-slate-700/90 bg-[#080E1E] p-3 space-y-1">
+              <ProvenanceTag kind="observed" />
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                CSV complaint texts, dates, locations, departments, categories, and reopened flags.
+              </p>
+            </div>
+            <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/15 p-3 space-y-1">
+              <ProvenanceTag kind="deterministic" />
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Algorithmic cluster grouping, similarity scores, and interval metrics from Phase 3.
+              </p>
+            </div>
+            <div className="rounded-lg border border-violet-500/35 bg-violet-950/20 p-3 space-y-1">
+              <ProvenanceTag kind="gemini-hypothesis" />
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Plausible root-cause inference &amp; per-record evidence classification (not a proven fact).
+              </p>
+            </div>
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-3 space-y-1">
+              <ProvenanceTag kind="human-verified" />
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Current officer verification:{' '}
+                <strong className="text-emerald-200 uppercase">{reviewState.status}</strong>.
+              </p>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="rounded-lg border border-slate-800 bg-[#080E1E] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-100">Observed Dataset Facts</h3>
                 <ProvenanceTag kind="observed" />
               </div>
@@ -237,9 +300,9 @@ export function RootCauseDetailView({
             </div>
 
             <div className="rounded-lg border border-slate-800 bg-[#080E1E] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-100">
-                  Deterministic Pattern Results
+                  Deterministic Pattern Findings
                 </h3>
                 <ProvenanceTag kind="deterministic" />
               </div>
@@ -263,7 +326,9 @@ export function RootCauseDetailView({
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 pt-1">
               <div>
-                <p className="font-semibold text-cyan-200 mb-1">Supporting Evidence</p>
+                <p className="font-semibold text-cyan-200 mb-1">
+                  Supporting Evidence Highlights ({evidenceCoverage.supportingRecords})
+                </p>
                 <ul className="space-y-1 text-slate-300 list-disc pl-4">
                   {hypothesis.supportingEvidence.map((ev, idx) => (
                     <li key={idx}>{ev}</li>
@@ -272,7 +337,7 @@ export function RootCauseDetailView({
               </div>
               <div>
                 <p className="font-semibold text-amber-200 mb-1">
-                  Contradictory or Missing Information
+                  Contradictory / Missing Information ({evidenceCoverage.contradictoryRecords} contra)
                 </p>
                 <ul className="space-y-1 text-slate-300 list-disc pl-4">
                   {hypothesis.contradictoryOrMissingEvidence.map((gap, idx) => (
@@ -284,25 +349,71 @@ export function RootCauseDetailView({
           </div>
         </section>
 
-        {/* Section G: Evidence Strength */}
+        {/* Section G: Evidence Strength, Confidence Transparency & Uncertainty */}
         <section
-          aria-label="Section G: Evidence Strength"
-          className="xl:col-span-4 glass-surface rounded-xl border border-slate-800/80 p-5 space-y-4"
+          aria-label="Section G: Evidence Strength & Confidence Transparency"
+          className="xl:col-span-5 glass-surface rounded-xl border border-slate-800/80 p-5 space-y-4"
         >
           <p className="font-mono text-[11px] uppercase tracking-wider text-cyan-300">
-            Section G · Evidence Strength &amp; Verification
+            Section G · Evidence Strength, Confidence &amp; Limitations
           </p>
 
           <div className="rounded-lg border border-slate-800 bg-[#080E1E] p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <EvidenceStrengthTag strength={hypothesis.evidenceStrength} />
-              <span className="font-mono text-xs text-slate-200">
+              <span className="rounded border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 font-mono text-xs font-semibold text-violet-100">
                 {hypothesis.confidenceIndicator}
               </span>
             </div>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {hypothesis.confidenceRationale}
+            <p className="text-[11px] font-mono text-slate-400">
+              Qualitative evidence assessment — not a calibrated statistical probability.
             </p>
+            <div className="border-t border-slate-800/80 pt-2">
+              <p className="text-[11px] font-semibold text-cyan-200 mb-1">Confidence Reasoning</p>
+              <p className="text-xs leading-relaxed text-slate-200">
+                {hypothesis.confidenceRationale}
+              </p>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 pt-1 text-center font-mono text-[11px] tabular-nums">
+              <div className="rounded border border-cyan-500/30 bg-cyan-950/15 py-1.5">
+                <span className="block text-[10px] text-cyan-300">Support</span>
+                <strong className="text-cyan-100">{evidenceCoverage.supportingRecords}</strong>
+              </div>
+              <div className="rounded border border-rose-500/30 bg-rose-950/15 py-1.5">
+                <span className="block text-[10px] text-rose-300">Contra</span>
+                <strong className="text-rose-100">{evidenceCoverage.contradictoryRecords}</strong>
+              </div>
+              <div className="rounded border border-slate-700 bg-slate-900 py-1.5">
+                <span className="block text-[10px] text-slate-400">Neutral</span>
+                <strong className="text-slate-200">{evidenceCoverage.neutralRecords}</strong>
+              </div>
+              <div className="rounded border border-amber-500/30 bg-amber-950/15 py-1.5">
+                <span className="block text-[10px] text-amber-300">Insuff.</span>
+                <strong className="text-amber-100">
+                  {evidenceCoverage.insufficientEvidenceRecords}
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold text-amber-200">
+              Limitations &amp; Uncertainty
+            </h3>
+            <ul className="space-y-1.5 text-xs text-slate-300">
+              {uncertaintyAndLimitations.map((lim, idx) => (
+                <li
+                  key={idx}
+                  className="rounded-lg border border-amber-500/25 bg-amber-950/10 p-2.5 flex items-start gap-2"
+                >
+                  <ShieldAlert
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <span>{lim}</span>
+                </li>
+              ))}
+            </ul>
           </div>
 
           <div className="space-y-2">
@@ -389,69 +500,14 @@ export function RootCauseDetailView({
         </div>
       </section>
 
-      {/* Section B: Supporting Complaint Evidence */}
-      <section
-        aria-label="Section B: Supporting Complaint Evidence"
-        className="glass-surface rounded-xl border border-slate-800/80 p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="font-mono text-[11px] uppercase tracking-wider text-cyan-300">
-              Section B · Supporting Complaint Evidence
-            </p>
-            <h3 className="mt-0.5 font-display text-sm font-semibold text-slate-100">
-              Original Observed Records ({citedComplaints.length} directly cited ·{' '}
-              {otherComplaints.length} additional in cluster)
-            </h3>
-          </div>
-          <ProvenanceTag kind="observed" />
-        </div>
-
-        {clusterComplaints.length === 0 ? (
-          <p className="text-xs text-slate-400">
-            Cited complaint IDs: {hypothesis.supportingComplaintIds.join(', ') || 'None'}
-          </p>
-        ) : (
-          <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-            {[...citedComplaints, ...otherComplaints].map((item) => {
-              const isCited = citedIdSet.has(item.complaint_id);
-              return (
-                <div
-                  key={`${item.rowIndex}-${item.complaint_id}`}
-                  className={`rounded-lg border p-3 text-xs ${
-                    isCited
-                      ? 'border-cyan-500/35 bg-cyan-950/15'
-                      : 'border-slate-800/90 bg-[#080E1E]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-cyan-300">{item.complaint_id}</span>
-                      <span className="text-violet-300">{item.detectedLanguage}</span>
-                      {isCited && (
-                        <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200">
-                          Cited by Hypothesis
-                        </span>
-                      )}
-                      {item.is_reopened && (
-                        <span className="text-amber-300 font-semibold">· Reopened</span>
-                      )}
-                    </div>
-                    <span className="text-slate-400 tabular-nums">
-                      {item.similarityToClusterPct}% cluster sim
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-slate-100 leading-relaxed">{item.complaint_text}</p>
-                  <p className="mt-1.5 font-mono text-[11px] text-slate-400">
-                    {item.district} · {item.location} · Submitted: {item.submission_date || '—'} ·
-                    Status: {item.status} · Repeats: {item.repeat_count}x
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      {/* Section B: Interactive Evidence-to-Hypothesis Inspector */}
+      <InteractiveEvidenceInspector
+        hypothesisId={hypothesis.hypothesisId}
+        clusterId={analysis.clusterId}
+        datasetName={evidence?.datasetName}
+        recordEvidence={recordEvidence}
+        evidenceCoverage={evidenceCoverage}
+      />
 
       {/* Section C + D: Recurrence Timeline & Geographic Context */}
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
