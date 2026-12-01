@@ -224,7 +224,7 @@ export function Header({
               }}
               aria-expanded={profileOpen}
               aria-label="Open administrator profile"
-              className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-[#0B1222] p-1 pr-2.5 transition-colors hover:border-violet-500/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              className="flex min-w-0 shrink-0 items-center gap-2 rounded-lg border border-slate-800 bg-[#0B1222] p-1 pr-2 sm:gap-2.5 sm:pr-2.5 transition-colors hover:border-violet-500/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
             >
               {!avatarFailed ? (
                 <img
@@ -239,11 +239,11 @@ export function Header({
                   <User className="h-4 w-4" />
                 </div>
               )}
-              <div className="hidden sm:block text-left">
-                <p className="text-xs font-semibold text-slate-100 leading-tight whitespace-nowrap">
+              <div className="flex min-w-0 max-w-[112px] flex-col justify-center text-left sm:max-w-none">
+                <p className="truncate text-[10px] font-semibold leading-4 text-slate-100 sm:text-xs sm:leading-tight">
                   Dr. A. Deshmukh
                 </p>
-                <p className="text-[11px] text-slate-400 leading-tight whitespace-nowrap">
+                <p className="hidden text-[11px] leading-tight text-slate-400 sm:block">
                   Lead Analyst
                 </p>
               </div>
