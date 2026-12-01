@@ -1,0 +1,6 @@
+{
+  "name": "NIDAN 181",
+  "description": "AI-Powered Grievance Intelligence & Repeat-Complaint Prevention System — Resolve the Cause. Prevent the Repeat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
